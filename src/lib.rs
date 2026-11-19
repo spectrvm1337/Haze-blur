@@ -63,6 +63,9 @@ pub struct Style {
     /// Colour saturation of what shows through: 0 is grey, 1 leaves the colours alone, above 1
     /// strengthens them.
     pub saturation: f32,
+    /// Acrylic's grain: how strong the fine noise laid over the glass is, 0.0 (none) to 1.0. Around
+    /// 0.02 gives a light acrylic grain.
+    pub noise: f32,
     /// The shape of the corners.
     pub corner: Corner,
 }
@@ -70,7 +73,7 @@ pub struct Style {
 impl Default for Style {
     /// Plain blur, no tint.
     fn default() -> Self {
-        Style { radius: 20.0, strength: 10.0, tint: 0.0, tint_color: [0, 0, 0], saturation: 1.0, corner: Corner::Round }
+        Style { radius: 20.0, strength: 10.0, tint: 0.0, tint_color: [0, 0, 0], saturation: 1.0, noise: 0.0, corner: Corner::Round }
     }
 }
 
@@ -86,6 +89,14 @@ impl Style {
     /// Frosted: a strong blur with only a trace of white.
     pub fn frost() -> Style {
         Style { strength: 24.0, tint: 0.16, tint_color: [255, 255, 255], saturation: 1.25, ..Style::default() }
+    }
+    /// Acrylic: a strong blur, boosted colours and a dark tint.
+    pub fn acrylic() -> Style {
+        Style { strength: 30.0, tint: 0.6, tint_color: [32, 32, 36], saturation: 1.25, noise: 0.02, ..Style::default() }
+    }
+    /// Light acrylic.
+    pub fn acrylic_light() -> Style {
+        Style { tint_color: [243, 243, 246], tint: 0.65, ..Style::acrylic() }
     }
     /// Corner radius in CSS px.
     pub fn radius(mut self, radius: f32) -> Style {
@@ -112,6 +123,11 @@ impl Style {
         self.saturation = saturation;
         self.sanitized()
     }
+    /// Grain strength, 0.0 to 1.0; about 0.02 gives acrylic's look.
+    pub fn noise(mut self, noise: f32) -> Style {
+        self.noise = noise;
+        self.sanitized()
+    }
     /// The shape of the corners.
     pub fn corner(mut self, corner: Corner) -> Style {
         self.corner = corner;
@@ -126,6 +142,7 @@ impl Style {
             tint: finite(self.tint, 0.0).clamp(0.0, 1.0),
             tint_color: self.tint_color,
             saturation: finite(self.saturation, 1.0).max(0.0),
+            noise: finite(self.noise, 0.0).clamp(0.0, 1.0),
             corner: self.corner.sanitized(),
         }
     }

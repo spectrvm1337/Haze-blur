@@ -111,6 +111,8 @@ mod blur {
             Some("dark") => Style::dark(),
             Some("light") => Style::light(),
             Some("frost") => Style::frost(),
+            Some("acrylic") => Style::acrylic(),
+            Some("acrylic-light") => Style::acrylic_light(),
             _ => Style::default(),
         };
         if let Some(v) = args.radius {

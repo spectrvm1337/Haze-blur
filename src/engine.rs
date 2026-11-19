@@ -22,7 +22,7 @@ use windows::UI::Composition::{
 };
 use windows_numerics::{Vector2, Vector3};
 
-use crate::effect::{Chain, SOURCE};
+use crate::effect::{Chain, GRAIN_SOURCE, SOURCE};
 use crate::{shape, Easing, Region, Style, Transition};
 
 /// The timer that drops the effects an animation needed once it has landed. The id is unlikely to
@@ -34,6 +34,7 @@ const RADIUS: &str = "Radius";
 const STRENGTH: &str = "Strength";
 const SATURATION: &str = "Saturation";
 const TINT_COLOR: &str = "TintColor";
+const NOISE: &str = "Noise";
 const SCALE: &str = "Scale";
 
 fn hs(s: &str) -> HSTRING {
@@ -48,6 +49,7 @@ pub(crate) struct Host {
     #[allow(clippy::type_complexity)]
     factories: RefCell<[Option<(CompositionEffectFactory, Vec<(&'static str, &'static str)>)>; Chain::COUNT]>,
     d2d: RefCell<Option<ID2D1Factory>>,
+    grain: RefCell<Option<CompositionBrush>>,
     // The compositor goes before the dispatcher queue it runs on.
     compositor: Compositor,
     _queue: Option<DispatcherQueueController>,
@@ -78,6 +80,7 @@ impl Host {
             let host = Rc::new(Host {
                 factories: RefCell::new(Default::default()),
                 d2d: RefCell::new(None),
+                grain: RefCell::new(None),
                 compositor: Compositor::new()?,
                 _queue: queue,
             });
@@ -109,6 +112,70 @@ impl Host {
         Ok(f)
     }
 
+    /// A tile of grey noise, drawn once on a Composition surface with Direct2D.
+    fn grain(&self) -> windows::core::Result<CompositionBrush> {
+        use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
+        use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
+        use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, ID2D1Factory1};
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+        use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION};
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+        use windows::Win32::System::WinRT::Composition::{ICompositionDrawingSurfaceInterop, ICompositorInterop};
+        use windows::UI::Composition::CompositionStretch;
+        // Grains are CELL px wide; the tile holds a whole number of them, so it repeats without a seam.
+        const CELL: i32 = 1;
+        const TILE: i32 = CELL * 128;
+        if let Some(b) = self.grain.borrow().as_ref() {
+            return Ok(b.clone());
+        }
+        unsafe {
+            let mut d3d = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                Default::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut d3d),
+                None,
+                None,
+            )?;
+            let dxgi: IDXGIDevice = d3d.ok_or_else(windows::core::Error::empty)?.cast()?;
+            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let device = factory.CreateDevice(&dxgi)?;
+            let interop: ICompositorInterop = self.compositor.cast()?;
+            let graphics = interop.CreateGraphicsDevice(&device)?;
+            let surface = graphics.CreateDrawingSurface(
+                windows::Foundation::Size { Width: TILE as f32, Height: TILE as f32 },
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                DirectXAlphaMode::Premultiplied,
+            )?;
+            let draw: ICompositionDrawingSurfaceInterop = surface.cast()?;
+            let mut offset = Default::default();
+            let ctx: ID2D1DeviceContext = draw.BeginDraw(None, &mut offset)?;
+            let brush = ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, None)?;
+            let mut seed = 0x9E37_79B9u32;
+            for y in (0..TILE).step_by(CELL as usize) {
+                for x in (0..TILE).step_by(CELL as usize) {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    let v = (seed >> 8) as f32 / (1u32 << 24) as f32;
+                    brush.SetColor(&D2D1_COLOR_F { r: v, g: v, b: v, a: 1.0 });
+                    let (l, t) = (offset.x as f32 + x as f32, offset.y as f32 + y as f32);
+                    ctx.FillRectangle(&D2D_RECT_F { left: l, top: t, right: l + CELL as f32, bottom: t + CELL as f32 }, &brush);
+                }
+            }
+            draw.EndDraw()?;
+            let sb = self.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+            sb.SetStretch(CompositionStretch::None)?;
+            let sb: CompositionBrush = sb.cast()?;
+            *self.grain.borrow_mut() = Some(sb.clone());
+            Ok(sb)
+        }
+    }
+
     fn expression(&self, props: &CompositionPropertySet, text: &str) -> windows::core::Result<ExpressionAnimation> {
         let e = self.compositor.CreateExpressionAnimationWithExpression(&hs(text))?;
         e.SetReferenceParameter(&hs("s"), props)?;
@@ -121,6 +188,9 @@ impl Host {
         let Some((factory, bound)) = self.factory(chain)? else { return Ok(backdrop) };
         let brush = factory.CreateBrush()?;
         brush.SetSourceParameter(&hs(SOURCE), &backdrop)?;
+        if chain.has(Chain::NOISE) {
+            brush.SetSourceParameter(&hs(GRAIN_SOURCE), &self.grain()?)?;
+        }
         for (property, expression) in bound {
             brush.StartAnimation(&hs(property), &self.expression(props, expression)?)?;
         }
@@ -144,6 +214,7 @@ fn chain_of(style: &Style) -> Chain {
         .with(Chain::BLUR, style.strength > 0.0)
         .with(Chain::SATURATION, (style.saturation - 1.0).abs() > 1e-3)
         .with(Chain::TINT, style.tint > 0.0)
+        .with(Chain::NOISE, style.noise > 0.0)
 }
 
 fn tint_color(style: &Style) -> windows::UI::Color {
@@ -438,7 +509,7 @@ impl Engine {
         self.use_chain(if moving { self.chain.union(wanted) } else { wanted })?;
 
         let props = &self.props;
-        let scalars = [(RADIUS, style.radius), (STRENGTH, style.strength), (SATURATION, style.saturation)];
+        let scalars = [(RADIUS, style.radius), (STRENGTH, style.strength), (SATURATION, style.saturation), (NOISE, style.noise)];
         if moving {
             let c = &self.host.compositor;
             let ease = self.host.easing(t.easing)?;
@@ -456,7 +527,7 @@ impl Engine {
             let ms = (t.delay + t.duration).as_millis().min(u32::MAX as u128 / 2) as u32 + 100;
             unsafe { SetTimer(Some(self.hwnd), SETTLE_TIMER, ms, None) };
         } else {
-            for name in [RADIUS, STRENGTH, SATURATION, TINT_COLOR] {
+            for name in [RADIUS, STRENGTH, SATURATION, NOISE, TINT_COLOR] {
                 props.StopAnimation(&hs(name))?;
             }
             put_style(props, &style)?;
@@ -549,6 +620,7 @@ fn put_style(props: &CompositionPropertySet, style: &Style) -> windows::core::Re
     props.InsertScalar(&hs(RADIUS), style.radius)?;
     props.InsertScalar(&hs(STRENGTH), style.strength)?;
     props.InsertScalar(&hs(SATURATION), style.saturation)?;
+    props.InsertScalar(&hs(NOISE), style.noise)?;
     props.InsertColor(&hs(TINT_COLOR), tint_color(style))
 }
 
@@ -689,5 +761,6 @@ mod tests {
         assert_eq!(chain_of(&Style::default()), Chain::BLUR);
         assert!(chain_of(&Style::frost()).has(Chain::SATURATION));
         assert!(chain_of(&Style::dark()).has(Chain::TINT));
+        assert!(chain_of(&Style::acrylic()).has(Chain::NOISE));
     }
 }

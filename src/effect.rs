@@ -13,7 +13,7 @@
 use windows::core::{implement, Interface, GUID, HSTRING};
 use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl};
 use windows::Win32::Foundation::E_INVALIDARG;
-use windows::Win32::Graphics::Direct2D::{CLSID_D2D1Composite, CLSID_D2D1Flood, CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation};
+use windows::Win32::Graphics::Direct2D::{CLSID_D2D1Composite, CLSID_D2D1Flood, CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, CLSID_D2D1ArithmeticComposite, CLSID_D2D1Border};
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
     IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl, GRAPHICS_EFFECT_PROPERTY_MAPPING,
     GRAPHICS_EFFECT_PROPERTY_MAPPING_COLOR_TO_VECTOR4, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,
@@ -33,7 +33,8 @@ impl Chain {
     pub(crate) const SATURATION: Chain = Chain(2);
     pub(crate) const TINT: Chain = Chain(4);
     /// How many different chains there are.
-    pub(crate) const COUNT: usize = 8;
+    pub(crate) const NOISE: Chain = Chain(8);
+    pub(crate) const COUNT: usize = 16;
 
     pub(crate) fn has(self, link: Chain) -> bool {
         self.0 & link.0 != 0
@@ -77,6 +78,10 @@ impl Chain {
             source = tint_over(source)?.cast()?;
             bound.push(("tint.Color", "s.TintColor"));
         }
+        if self.has(Chain::NOISE) {
+            source = grain_over(source)?.cast()?;
+            bound.push(("grain.Coefficients", "Vector4(0, 1, s.Noise, 0 - s.Noise * 0.5)"));
+        }
         Ok(Some((source.cast()?, bound)))
     }
 }
@@ -90,6 +95,7 @@ const SOURCE_OVER: u32 = 0;
 
 enum Value {
     Float(f32),
+    Bool(bool),
     Uint(u32),
     Vector4([f32; 4]),
 }
@@ -150,6 +156,32 @@ fn tint_over(source: IGraphicsEffectSource) -> windows::core::Result<IGraphicsEf
     .into())
 }
 
+/// The source parameter the noise tile is plugged into.
+pub(crate) const GRAIN_SOURCE: &str = "grain";
+
+/// Acrylic's grain: the noise tile, repeated, added as `source + n * (noise - 0.5)`, so the glass
+/// is not brighter or darker on average. `n` is the `Coefficients` property.
+fn grain_over(source: IGraphicsEffectSource) -> windows::core::Result<IGraphicsEffect> {
+    let tile: IGraphicsEffectSource = CompositionEffectSourceParameter::Create(&HSTRING::from(GRAIN_SOURCE))?.cast()?;
+    // D2D1_BORDER_EDGE_MODE_WRAP on both axes.
+    let tiled: IGraphicsEffect = Effect {
+        name: "tiled",
+        clsid: CLSID_D2D1Border,
+        values: vec![Value::Uint(1), Value::Uint(1)],
+        animated: None,
+        sources: vec![tile],
+    }
+    .into();
+    Ok(Effect {
+        name: "grain",
+        clsid: CLSID_D2D1ArithmeticComposite,
+        values: vec![Value::Vector4([0.0, 1.0, 0.0, 0.0]), Value::Bool(true)],
+        animated: Some(("Coefficients", 0, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT)),
+        sources: vec![source, tiled.cast()?],
+    }
+    .into())
+}
+
 impl IGraphicsEffect_Impl for Effect_Impl {
     fn Name(&self) -> windows::core::Result<HSTRING> {
         Ok(HSTRING::from(self.name))
@@ -190,6 +222,7 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
         use windows::Foundation::PropertyValue;
         match self.values.get(index as usize) {
             Some(Value::Float(v)) => PropertyValue::CreateSingle(*v)?.cast(),
+            Some(Value::Bool(v)) => PropertyValue::CreateBoolean(*v)?.cast(),
             Some(Value::Uint(v)) => PropertyValue::CreateUInt32(*v)?.cast(),
             Some(Value::Vector4(v)) => PropertyValue::CreateSingleArray(v)?.cast(),
             None => Err(E_INVALIDARG.into()),
