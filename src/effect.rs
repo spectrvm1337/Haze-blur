@@ -13,7 +13,9 @@
 use windows::core::{implement, Interface, GUID, HSTRING};
 use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl};
 use windows::Win32::Foundation::E_INVALIDARG;
-use windows::Win32::Graphics::Direct2D::{CLSID_D2D1Composite, CLSID_D2D1Flood, CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, CLSID_D2D1ArithmeticComposite, CLSID_D2D1Border};
+use windows::Win32::Graphics::Direct2D::{
+    CLSID_D2D1ArithmeticComposite, CLSID_D2D1Border, CLSID_D2D1Composite, CLSID_D2D1Flood, CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation,
+};
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
     IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl, GRAPHICS_EFFECT_PROPERTY_MAPPING,
     GRAPHICS_EFFECT_PROPERTY_MAPPING_COLOR_TO_VECTOR4, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,

@@ -123,7 +123,10 @@ fn main() -> windows::core::Result<()> {
         )?;
 
         // One line. The blur follows the window's size and DPI from here on.
-        let haze = Haze::attach_hwnd(hwnd.0, if args.iter().any(|a| a == "--acrylic") { Style::acrylic().radius(40.0) } else { Style::dark().radius(40.0).strength(16.0) })?;
+        let haze = Haze::attach_hwnd(
+            hwnd.0,
+            if args.iter().any(|a| a == "--acrylic") { Style::acrylic().radius(40.0) } else { Style::dark().radius(40.0).strength(16.0) },
+        )?;
         HAZE.with(|h| *h.borrow_mut() = Some(haze));
         println!("haze is up; Space fades it, D switches dark and light, S round and squircle, Esc closes");
 
